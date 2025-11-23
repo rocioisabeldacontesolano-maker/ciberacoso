@@ -1,0 +1,126 @@
+// server.js
+const http = require('http');
+const { Server } = require('socket.io');
+
+const server = http.createServer();
+const io = new Server(server, { cors: { origin: "*" } });
+
+const PORT = process.env.PORT || 3000;
+
+let rooms = {};
+
+function createRoom(roomId) {
+  rooms[roomId] = {
+    players: {},
+    empatheticScores: {},
+    arrived: [],
+    startTime: null
+  };
+}
+
+const situations = [
+  {
+    id: 'meme1',
+    text: "Ves un meme ofensivo sobre Luis en un chat grupal. ¿Qué haces?",
+    options: [
+      { key: 'report', text: "Reportar al moderador" },
+      { key: 'ignore', text: "Ignorarlo" },
+      { key: 'share', text: "Compartirlo con tus amigos" }
+    ],
+    correctByRole: {
+      'Víctima': ['report', 'ignore'],
+      'Defensor': ['report'],
+      'Espectador': ['report', 'ignore'],
+      'Agresor': ['ignore']
+    }
+  },
+  {
+    id: 'comment1',
+    text: "Alguien deja un comentario hiriente a un compañero en redes. ¿Qué haces?",
+    options: [
+      { key: 'defend', text: "Defender públicamente a la víctima" },
+      { key: 'laugh', text: "Reírme con otros usuarios" },
+      { key: 'walkaway', text: "Hacer como si no lo vi" }
+    ],
+    correctByRole: {
+      'Víctima': ['defend', 'walkaway'],
+      'Defensor': ['defend'],
+      'Espectador': ['defend', 'walkaway'],
+      'Agresor': ['walkaway']
+    }
+  },
+  // más situaciones si quieres agregar...
+];
+
+io.on('connection', (socket) => {
+  console.log('Jugador conectado:', socket.id);
+
+  const roomId = 'room1';
+  if (!rooms[roomId]) createRoom(roomId);
+
+  const roles = ['Víctima', 'Agresor', 'Espectador', 'Defensor'];
+  const role = roles[Math.floor(Math.random() * roles.length)];
+
+  rooms[roomId].players[socket.id] = {
+    id: socket.id,
+    role,
+    empatheticCount: 0,
+    arriveOrder: null
+  };
+  rooms[roomId].empatheticScores[socket.id] = 0;
+
+  socket.join(roomId);
+  socket.emit('assignRole', role);
+
+  socket.on('requestSituation', () => {
+    const sit = situations[Math.floor(Math.random() * situations.length)];
+    socket.emit('situation', { id: sit.id, text: sit.text, options: sit.options });
+  });
+
+  socket.on('situationResponse', ({ situationId, choice }) => {
+    const player = rooms[roomId].players[socket.id];
+    const sit = situations.find(s => s.id === situationId);
+    let responseType = 'negative';
+    if (sit.correctByRole[player.role].includes(choice)) {
+      responseType = 'positive';
+      rooms[roomId].empatheticScores[socket.id] += 1;
+      player.empatheticCount += 1;
+    } else {
+      rooms[roomId].empatheticScores[socket.id] = Math.max(0, rooms[roomId].empatheticScores[socket.id] - 1);
+    }
+    socket.emit('responseResult', { response: responseType, empathy: rooms[roomId].empatheticScores[socket.id] });
+  });
+
+  socket.on('arrived', () => {
+    const room = rooms[roomId];
+    if (!room.startTime) room.startTime = Date.now();
+    room.arrived.push(socket.id);
+    rooms[roomId].players[socket.id].arriveOrder = room.arrived.length;
+
+    const timePassed = Date.now() - room.startTime > 60000;
+    if (room.arrived.length >= 3 || timePassed) {
+      const ranking = room.arrived.map(id => ({
+        id,
+        empathy: rooms[roomId].empatheticScores[id],
+        arriveOrder: rooms[roomId].players[id].arriveOrder
+      })).sort((a, b) => {
+        if (a.arriveOrder !== b.arriveOrder) return a.arriveOrder - b.arriveOrder;
+        return b.empathy - a.empathy;
+      }).slice(0, 3);
+
+      io.to(roomId).emit('showPodium', ranking);
+    }
+  });
+
+  socket.on('playerMove', (data) => { /* opcional */ });
+
+  socket.on('disconnect', () => {
+    console.log('Desconectado', socket.id);
+    delete rooms[roomId].players[socket.id];
+    delete rooms[roomId].empatheticScores[socket.id];
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`Servidor corriendo en puerto ${PORT}`);
+});
